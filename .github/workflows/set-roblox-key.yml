@@ -1,0 +1,100 @@
+name: Set Roblox Open Cloud key
+
+on:
+  workflow_dispatch:
+
+jobs:
+  set-key:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify key and update .env
+        env:
+          ORIHOST_API_KEY: ${{ secrets.ORIHOST_API_KEY }}
+          ORIHOST_SERVER_ID: ${{ secrets.ORIHOST_SERVER_ID }}
+          ROBLOX_OPENCLOUD_KEY: ${{ secrets.ROBLOX_OPENCLOUD_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${ROBLOX_OPENCLOUD_KEY:-}" ]; then
+            echo "ROBLOX_OPENCLOUD_KEY secret is empty" >&2
+            exit 1
+          fi
+
+          echo "--- Open Cloud key check ---"
+          curl -fsS -H "x-api-key: $ROBLOX_OPENCLOUD_KEY" \
+            "https://apis.roblox.com/cloud/v2/users/1" \
+            | jq -r '"user=\(.name) about_chars=\(.about | length)"'
+
+          API="https://panel.orihost.com/api/client"
+          AUTH=(-H "Authorization: Bearer $ORIHOST_API_KEY" -H "Accept: application/json")
+
+          encode() {
+            python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"
+          }
+
+          download() {
+            local signed
+            signed=$(curl -fsS "${AUTH[@]}" \
+              "$API/servers/$ORIHOST_SERVER_ID/files/download?file=$(encode "$1")" \
+              | jq -r '.attributes.url')
+            curl -fsS "$signed"
+          }
+
+          download /.env > /tmp/current.env
+          chmod 600 /tmp/current.env
+
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          path = Path('/tmp/current.env')
+          lines = [
+              line for line in path.read_text().splitlines()
+              if not line.startswith('ROBLOX_OPENCLOUD_KEY=')
+          ]
+          lines.append('ROBLOX_OPENCLOUD_KEY=' + os.environ['ROBLOX_OPENCLOUD_KEY'])
+          path.write_text('\n'.join(lines) + '\n')
+          print('env lines:', len(lines))
+          PY
+
+          curl -fsS -X POST "${AUTH[@]}" -H "Content-Type: text/plain" \
+            --data-binary @/tmp/current.env \
+            "$API/servers/$ORIHOST_SERVER_ID/files/write?file=$(encode /.env)" >/dev/null
+
+          echo "--- verify env key present ---"
+          download /.env | grep -c '^ROBLOX_OPENCLOUD_KEY='
+
+          state() {
+            curl -fsS "${AUTH[@]}" \
+              "$API/servers/$ORIHOST_SERVER_ID/resources" \
+              | jq -r '.attributes.current_state'
+          }
+
+          if [ "$(state)" = "running" ]; then
+            curl -fsS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+              --data '{"signal":"stop"}' \
+              "$API/servers/$ORIHOST_SERVER_ID/power" >/dev/null
+          fi
+
+          for _ in $(seq 1 30); do
+            [ "$(state)" = "offline" ] && break
+            sleep 2
+          done
+
+          if [ "$(state)" != "offline" ]; then
+            curl -fsS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+              --data '{"signal":"kill"}' \
+              "$API/servers/$ORIHOST_SERVER_ID/power" >/dev/null
+            sleep 5
+          fi
+
+          curl -fsS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+            --data '{"signal":"start"}' \
+            "$API/servers/$ORIHOST_SERVER_ID/power" >/dev/null
+
+          for _ in $(seq 1 30); do
+            [ "$(state)" = "running" ] && break
+            sleep 2
+          done
+
+          echo "state: $(state)"
