@@ -44,6 +44,18 @@ Use **Actions → Deploy to Orihost → Run workflow**, or push to `main`.
 | `REQUIREMENTS_FILE` | `requirements.txt` |
 | `AUTO_UPDATE` | off (the workflow deploys instead) |
 
+## Roblox Open Cloud key
+
+Roblox hides profile bios from anonymous API calls. Bio verification needs an
+Open Cloud key with the `user.advanced:read` scope:
+
+1. Create a key at <https://create.roblox.com/dashboard/credentials?activeTab=ApiKeysTab>.
+2. Add `ROBLOX_OPENCLOUD_KEY=...` to `.env` in the panel.
+3. Restart the server.
+
+The same value is stored as the `ROBLOX_OPENCLOUD_KEY` GitHub secret so it can
+be re-applied from Actions without pasting it into chat.
+
 ## First-time files
 
 `.env` and `data/` are uploaded once by hand and then left alone. Back up
