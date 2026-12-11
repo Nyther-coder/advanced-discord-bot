@@ -90,7 +90,7 @@ async def _enforce(message: discord.Message) -> None:
         return
 
     try:
-        await message.delete(reason="Emoji-only channel")
+        await message.delete()
     except discord.NotFound:
         pass
     except discord.Forbidden:
