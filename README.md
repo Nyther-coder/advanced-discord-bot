@@ -31,6 +31,19 @@ python app.py
 `python -m bot` works the same way. The entrypoint handles config loading,
 logging, the single-instance lock, and shutdown.
 
+## Roblox verification
+
+Roblox no longer exposes profile bios to anonymous API calls. Users verify by
+setting the code as their Roblox display name or saving an avatar outfit named
+the code.
+
+To also check codes in public bios, create a Roblox Open Cloud API key with the
+`user.advanced:read` scope and add it to `.env`:
+
+```bash
+ROBLOX_OPENCLOUD_KEY=your-key
+```
+
 ## Project layout
 
 - `app.py` — project entrypoint

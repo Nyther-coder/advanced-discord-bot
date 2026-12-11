@@ -1,8 +1,9 @@
 """Roblox account linking.
 
-Users prove ownership by setting a short code as their Roblox display name, or
-by saving an avatar outfit named the code. Roblox no longer exposes profile
-bios to unauthenticated callers, so About/bio codes cannot be verified.
+Users prove ownership with a short code in their profile. About/bio text is
+checked when an Open Cloud key is configured and the bio is visible to
+everyone; otherwise an exact display-name match or an avatar outfit named the
+code is used. Roblox no longer exposes bios to unauthenticated callers.
 
 The link is stored in ``roblox:accounts``. Maintenance never prunes it.
 """
@@ -148,17 +149,21 @@ async def _json(
     url: str,
     *,
     payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> Any:
+    request_headers = {
+        "Accept": "application/json",
+        "Cache-Control": "no-cache",
+        "User-Agent": USER_AGENT,
+    }
+    if headers:
+        request_headers.update(headers)
     try:
         async with session.request(
             method,
             url,
             json=payload,
-            headers={
-                "Accept": "application/json",
-                "Cache-Control": "no-cache",
-                "User-Agent": USER_AGENT,
-            },
+            headers=request_headers,
         ) as response:
             if response.status == 404:
                 raise RobloxNotFound
@@ -178,6 +183,21 @@ async def _json(
         raise RobloxUnavailable from error
 
 
+async def _opencloud_description(
+    session: aiohttp.ClientSession, roblox_id: int
+) -> str:
+    key = settings.opencloud_key()
+    if not key:
+        return ""
+    data = await _json(
+        session,
+        "GET",
+        f"{settings.OPENCLOUD_API}/users/{int(roblox_id)}",
+        headers={"x-api-key": key},
+    )
+    return _text(data.get("about")) if isinstance(data, dict) else ""
+
+
 async def _profile(session: aiohttp.ClientSession, roblox_id: int) -> RobloxProfile:
     data = await _json(
         session,
@@ -191,9 +211,14 @@ async def _profile(session: aiohttp.ClientSession, roblox_id: int) -> RobloxProf
     if not username:
         raise RobloxNotFound
 
-    # Roblox returns an empty description to unauthenticated callers, so the
-    # field is only useful for the rare account where it is still exposed.
+    # Roblox returns an empty description to unauthenticated callers. An Open
+    # Cloud key can still read bios that the owner has made visible to everyone.
     description = _text(data.get("description"))
+    if not description:
+        try:
+            description = await _opencloud_description(session, roblox_id)
+        except RobloxError:
+            description = ""
 
     return RobloxProfile(
         id=int(data.get("id") or roblox_id),
@@ -455,6 +480,17 @@ def _account(roblox_id: int, username: str) -> str:
     return f"[{username}]({profile_url(roblox_id)}) · `{roblox_id}`"
 
 
+def _bio_note() -> str:
+    if settings.opencloud_key():
+        return (
+            "Your **About/bio** is checked too when it is visible to everyone."
+        )
+    return (
+        "Roblox no longer shares **About/bio** text with apps, so codes pasted "
+        "there cannot be checked."
+    )
+
+
 def setup_card(discord_id: int) -> discord.ui.LayoutView:
     row = discord.ui.ActionRow(
         discord.ui.Button(
@@ -477,10 +513,7 @@ def setup_card(discord_id: int) -> discord.ui.LayoutView:
                             "Set the code as your **Display Name**, or save an avatar "
                             "outfit named the code."
                         ),
-                        ui.bullet(
-                            "Roblox no longer shares **About/bio** text with apps, so "
-                            "codes pasted there cannot be checked."
-                        ),
+                        ui.bullet(_bio_note()),
                         ui.bullet("Press **Verify now** so we can check it and save your ID."),
                     ]
                 ),
@@ -545,21 +578,28 @@ def verification_card(
             ui.row("id", "Code", f"`{pending.code}`"),
         ]
     )
+    bio_sources = " or **About/bio**" if settings.opencloud_key() else ""
     if missing:
         if check_failed:
             body += (
-                f"\n{E.warn} Your display name does not match, and I could not "
-                "read your outfit list (private inventory or Roblox rate limit). "
-                "Try again in a minute, or set the code as your **Display Name**."
+                f"\n{E.warn} Your display name{bio_sources} does not match, and "
+                "I could not read your outfit list (private inventory or Roblox "
+                "rate limit). Try again in a minute, or set the code as your "
+                "**Display Name**."
             )
         else:
             body += (
-                f"\n{E.warn} I could not find that code as your **Display Name** "
-                "or in your outfit names."
+                f"\n{E.warn} I could not find that code as your **Display Name**"
+                f"{bio_sources} or in your outfit names."
             )
         if display_name:
             body += f"\nI currently read your display name as **{display_name}**."
 
+    bio_line = (
+        "**About/bio** — also checked when it is visible to everyone."
+        if settings.opencloud_key()
+        else "Codes in **About/bio** can no longer be read by apps."
+    )
     sections = (
         (
             "Where to put it",
@@ -573,7 +613,7 @@ def verification_card(
                     "Save your avatar as an outfit named exactly the code. "
                     "Your inventory must be public for this check.",
                     "",
-                    "Codes in **About/bio** can no longer be read by apps.",
+                    bio_line,
                 ]
             ),
         ),
