@@ -1,0 +1,83 @@
+name: Deploy to Orihost
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "bot/**"
+      - "app.py"
+      - "main.py"
+      - "requirements.txt"
+      - "pyproject.toml"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: orihost-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Upload and restart
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build deployment archive
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/deploy /tmp/deploy.zip
+          mkdir -p /tmp/deploy
+          cp -a app.py main.py requirements.txt pyproject.toml bot /tmp/deploy/
+          find /tmp/deploy -name '__pycache__' -type d -prune -exec rm -rf {} +
+          find /tmp/deploy -name '*.pyc' -delete
+          cd /tmp/deploy
+          zip -qr /tmp/deploy.zip .
+
+      - name: Upload to Orihost
+        env:
+          ORIHOST_API_KEY: ${{ secrets.ORIHOST_API_KEY }}
+          ORIHOST_SERVER_ID: ${{ secrets.ORIHOST_SERVER_ID }}
+        run: |
+          set -euo pipefail
+          API="https://panel.orihost.com/api/client"
+          AUTH=(-H "Authorization: Bearer $ORIHOST_API_KEY" -H "Accept: application/json")
+
+          SIGNED_URL=$(curl -fsS "${AUTH[@]}" \
+            "$API/servers/$ORIHOST_SERVER_ID/files/upload?directory=%2F" \
+            | jq -r '.attributes.url')
+
+          curl -fsS -X POST "$SIGNED_URL" \
+            -F "files=@/tmp/deploy.zip;filename=deploy.zip"
+
+          curl -fsS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+            --data '{"root":"/","file":"deploy.zip"}' \
+            "$API/servers/$ORIHOST_SERVER_ID/files/decompress" >/dev/null
+
+          curl -fsS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+            --data '{"root":"/","files":["deploy.zip"]}' \
+            "$API/servers/$ORIHOST_SERVER_ID/files/delete" >/dev/null
+
+      - name: Restart bot
+        env:
+          ORIHOST_API_KEY: ${{ secrets.ORIHOST_API_KEY }}
+          ORIHOST_SERVER_ID: ${{ secrets.ORIHOST_SERVER_ID }}
+        run: |
+          set -euo pipefail
+          API="https://panel.orihost.com/api/client"
+          AUTH=(-H "Authorization: Bearer $ORIHOST_API_KEY" -H "Accept: application/json")
+
+          STATE=$(curl -fsS "${AUTH[@]}" \
+            "$API/servers/$ORIHOST_SERVER_ID/resources" \
+            | jq -r '.attributes.current_state')
+
+          if [ "$STATE" = "running" ]; then
+            SIGNAL=restart
+          else
+            SIGNAL=start
+          fi
+
+          curl -fsS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+            --data "{\"signal\":\"$SIGNAL\"}" \
+            "$API/servers/$ORIHOST_SERVER_ID/power"
