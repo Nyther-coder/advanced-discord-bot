@@ -223,8 +223,17 @@ async def on_verify(interaction: discord.Interaction) -> None:
         )
         return
 
-    if not roblox.code_matches(profile, pending.code):
-        await _finish(interaction, roblox.verification_card(pending, missing=True))
+    result = await roblox.check_code(profile, pending.code)
+    if result is not True:
+        await _finish(
+            interaction,
+            roblox.verification_card(
+                pending,
+                missing=True,
+                display_name=profile.display_name,
+                check_failed=result is None,
+            ),
+        )
         return
 
     owner = book.owner(profile.id)

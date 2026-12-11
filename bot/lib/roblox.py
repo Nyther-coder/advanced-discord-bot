@@ -1,8 +1,8 @@
 """Roblox account linking.
 
-Users prove ownership by pasting a short code into their Roblox profile About
-section. Roblox does not always expose bios to unauthenticated callers, so an
-exact display-name match is accepted as a fallback.
+Users prove ownership by setting a short code as their Roblox display name, or
+by saving an avatar outfit named the code. Roblox no longer exposes profile
+bios to unauthenticated callers, so About/bio codes cannot be verified.
 
 The link is stored in ``roblox:accounts``. Maintenance never prunes it.
 """
@@ -142,21 +142,6 @@ def code_matches(profile: RobloxProfile, code: str) -> bool:
     return _normalize(profile.display_name) == needle
 
 
-def _about_text(component: Any) -> str:
-    if isinstance(component, str):
-        return _text(component)
-    if not isinstance(component, dict):
-        return ""
-    for key in ("description", "bio", "about", "text", "value"):
-        found = _text(component.get(key))
-        if found:
-            return found
-        nested = _about_text(component.get(key))
-        if nested:
-            return nested
-    return ""
-
-
 async def _json(
     session: aiohttp.ClientSession,
     method: str,
@@ -193,28 +178,6 @@ async def _json(
         raise RobloxUnavailable from error
 
 
-async def _description(session: aiohttp.ClientSession, roblox_id: int) -> str:
-    payload = {
-        "profileId": str(roblox_id),
-        "profileType": "User",
-        "components": [
-            {"component": "UserProfileHeader"},
-            {"component": "About"},
-        ],
-        "includeComponentOrdering": True,
-    }
-    data = await _json(session, "POST", settings.PROFILE_API, payload=payload)
-    if not isinstance(data, dict):
-        return ""
-    components = data.get("components")
-    if not isinstance(components, dict):
-        return ""
-    about = _about_text(components.get("About"))
-    if about:
-        return about
-    return _about_text(components.get("UserProfileHeader"))
-
-
 async def _profile(session: aiohttp.ClientSession, roblox_id: int) -> RobloxProfile:
     data = await _json(
         session,
@@ -228,15 +191,9 @@ async def _profile(session: aiohttp.ClientSession, roblox_id: int) -> RobloxProf
     if not username:
         raise RobloxNotFound
 
+    # Roblox returns an empty description to unauthenticated callers, so the
+    # field is only useful for the rare account where it is still exposed.
     description = _text(data.get("description"))
-    if not description:
-        try:
-            description = await _description(session, roblox_id)
-        except RobloxError:
-            # Bios are optional and Roblox may hide them from unauthenticated
-            # callers. A failed About lookup should not hide the account; the
-            # exact display-name check still proves ownership.
-            description = ""
 
     return RobloxProfile(
         id=int(data.get("id") or roblox_id),
@@ -244,6 +201,52 @@ async def _profile(session: aiohttp.ClientSession, roblox_id: int) -> RobloxProf
         display_name=str(data.get("displayName") or username),
         description=description,
     )
+
+
+OUTFITS_PAGE_SIZE = 50
+
+
+async def _outfit_names(session: aiohttp.ClientSession, roblox_id: int) -> list[str]:
+    data = await _json(
+        session,
+        "GET",
+        f"{settings.AVATAR_API}/v1/users/{int(roblox_id)}/outfits"
+        f"?page=1&itemsPerPage={OUTFITS_PAGE_SIZE}",
+    )
+    rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return [
+        str(row.get("name") or "")
+        for row in rows
+        if isinstance(row, dict) and row.get("name")
+    ]
+
+
+def outfit_matches(names: list[str], code: str) -> bool:
+    needle = _normalize(code)
+    if not needle:
+        return False
+    return any(_normalize(name) == needle for name in names)
+
+
+async def check_code(profile: RobloxProfile, code: str) -> bool | None:
+    """Check the display name, the bio if exposed, then outfits.
+
+    Returns ``True`` when the code is found, ``False`` when every readable
+    source was checked and it is absent, and ``None`` when the outfit list
+    could not be read (private inventory or a Roblox rate limit).
+    """
+    if code_matches(profile, code):
+        return True
+
+    timeout = aiohttp.ClientTimeout(total=max(5, int(settings.TIMEOUT_SECONDS)))
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            names = await _outfit_names(session, profile.id)
+    except RobloxError:
+        return None
+    return outfit_matches(names, code)
 
 
 async def lookup(username: str) -> RobloxProfile:
@@ -471,8 +474,12 @@ def setup_card(discord_id: int) -> discord.ui.LayoutView:
                     [
                         ui.bullet("Press **Link account** and enter your Roblox username."),
                         ui.bullet(
-                            "Paste the code we show you into your profile **About** — or use it "
-                            "as your **Display Name** if your bio is private."
+                            "Set the code as your **Display Name**, or save an avatar "
+                            "outfit named the code."
+                        ),
+                        ui.bullet(
+                            "Roblox no longer shares **About/bio** text with apps, so "
+                            "codes pasted there cannot be checked."
                         ),
                         ui.bullet("Press **Verify now** so we can check it and save your ID."),
                     ]
@@ -510,7 +517,7 @@ def linked_card(link: Link, *, success: bool = False) -> discord.ui.LayoutView:
     title = f"{E.check} Roblox account linked" if success else f"{E.id} Roblox account"
     footer = "Run `?roblox` anytime to see this again · only you can use these buttons."
     if success:
-        footer += "\nIf you used your display name to verify, you can change it back now."
+        footer += "\nRoblox display names can be changed again after 7 days."
     return ui.card(
         title=title,
         body=body,
@@ -520,7 +527,13 @@ def linked_card(link: Link, *, success: bool = False) -> discord.ui.LayoutView:
     )
 
 
-def verification_card(pending: Pending, *, missing: bool = False) -> discord.ui.LayoutView:
+def verification_card(
+    pending: Pending,
+    *,
+    missing: bool = False,
+    display_name: str | None = None,
+    check_failed: bool = False,
+) -> discord.ui.LayoutView:
     title = (
         f"{E.warn} Code not found yet"
         if missing
@@ -533,13 +546,36 @@ def verification_card(pending: Pending, *, missing: bool = False) -> discord.ui.
         ]
     )
     if missing:
-        body += f"\n{E.warn} I could not find that code on your profile yet."
+        if check_failed:
+            body += (
+                f"\n{E.warn} Your display name does not match, and I could not "
+                "read your outfit list (private inventory or Roblox rate limit). "
+                "Try again in a minute, or set the code as your **Display Name**."
+            )
+        else:
+            body += (
+                f"\n{E.warn} I could not find that code as your **Display Name** "
+                "or in your outfit names."
+            )
+        if display_name:
+            body += f"\nI currently read your display name as **{display_name}**."
 
     sections = (
         (
-            "Where to paste it",
-            "Open your profile, edit **About**, paste the code, and save.\n"
-            "If Roblox hides your bio from apps, set the code as your **Display Name** instead.",
+            "Where to put it",
+            "\n".join(
+                [
+                    "**Display Name** (recommended)",
+                    "Profile → Edit → Display Name → paste the code → Save.",
+                    "Roblox allows one display-name change every 7 days.",
+                    "",
+                    "**Avatar outfit** (alternative)",
+                    "Save your avatar as an outfit named exactly the code. "
+                    "Your inventory must be public for this check.",
+                    "",
+                    "Codes in **About/bio** can no longer be read by apps.",
+                ]
+            ),
         ),
     )
     row = discord.ui.ActionRow(

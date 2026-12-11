@@ -1,11 +1,8 @@
 """Roblox account linking settings.
 
-Linking asks for a Roblox username and a short code. The user puts the code in
-their profile About section (or, when Roblox hides the bio from apps, sets it
-as their display name) and the bot checks it through the public Roblox APIs.
-
-Roblox bios are not always visible to unauthenticated callers, so verification
-accepts either the bio or an exact display-name match.
+Linking asks for a Roblox username and a short code. Roblox no longer exposes
+profile bios to unauthenticated callers, so the code is checked against the
+user's exact display name, then against the names of their saved avatar outfits.
 """
 
 from __future__ import annotations
@@ -14,7 +11,7 @@ ENABLED = True
 
 # Public API endpoints. Both are unauthenticated.
 USERS_API = "https://users.roblox.com"
-PROFILE_API = "https://apis.roblox.com/profile-platform-api/v1/profiles/get"
+AVATAR_API = "https://avatar.roblox.com"
 
 # Total time allowed for one lookup or verification pass.
 TIMEOUT_SECONDS = 15
