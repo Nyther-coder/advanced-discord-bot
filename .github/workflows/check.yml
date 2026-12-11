@@ -1,0 +1,42 @@
+name: Check Orihost status
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read status and logs
+        env:
+          ORIHOST_API_KEY: ${{ secrets.ORIHOST_API_KEY }}
+          ORIHOST_SERVER_ID: ${{ secrets.ORIHOST_SERVER_ID }}
+        run: |
+          set -euo pipefail
+          API="https://panel.orihost.com/api/client"
+          AUTH=(-H "Authorization: Bearer $ORIHOST_API_KEY" -H "Accept: application/json")
+
+          encode() {
+            python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"
+          }
+
+          download() {
+            local signed
+            signed=$(curl -fsS "${AUTH[@]}" \
+              "$API/servers/$ORIHOST_SERVER_ID/files/download?file=$(encode "$1")" \
+              | jq -r '.attributes.url')
+            curl -fsS "$signed"
+          }
+
+          echo "--- state ---"
+          curl -fsS "${AUTH[@]}" "$API/servers/$ORIHOST_SERVER_ID/resources" \
+            | jq -r '.attributes | "state=\(.current_state) uptime_ms=\(.uptime)"'
+
+          echo "--- env key ---"
+          download /.env | grep -E '^(SYNC_ON_START|ROBLOX_OPENCLOUD_KEY)=' \
+            | sed 's/^ROBLOX_OPENCLOUD_KEY=.*/ROBLOX_OPENCLOUD_KEY=<set>/'
+
+          echo "--- log files ---"
+          curl -fsS "${AUTH[@]}" \
+            "$API/servers/$ORIHOST_SERVER_ID/files/list?directory=%2Fdata%2Flogs" \
+            | jq -r '.data[].attributes | "\(.name) \(.size) \(.modified_at)"' | tail -10
