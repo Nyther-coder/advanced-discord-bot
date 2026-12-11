@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Build deployment archive
         run: |
@@ -68,16 +68,33 @@ jobs:
           API="https://panel.orihost.com/api/client"
           AUTH=(-H "Authorization: Bearer $ORIHOST_API_KEY" -H "Accept: application/json")
 
-          STATE=$(curl -fsS "${AUTH[@]}" \
-            "$API/servers/$ORIHOST_SERVER_ID/resources" \
-            | jq -r '.attributes.current_state')
+          state() {
+            curl -fsS "${AUTH[@]}" \
+              "$API/servers/$ORIHOST_SERVER_ID/resources" \
+              | jq -r '.attributes.current_state'
+          }
 
-          if [ "$STATE" = "running" ]; then
-            SIGNAL=restart
-          else
-            SIGNAL=start
+          # Give Wings a moment to finish unpacking before touching power.
+          sleep 3
+
+          if [ "$(state)" = "running" ]; then
+            curl -fsS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+              --data '{"signal":"stop"}' \
+              "$API/servers/$ORIHOST_SERVER_ID/power" >/dev/null
+          fi
+
+          for _ in $(seq 1 30); do
+            [ "$(state)" = "offline" ] && break
+            sleep 2
+          done
+
+          if [ "$(state)" != "offline" ]; then
+            curl -fsS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
+              --data '{"signal":"kill"}' \
+              "$API/servers/$ORIHOST_SERVER_ID/power" >/dev/null
+            sleep 5
           fi
 
           curl -fsS -X POST "${AUTH[@]}" -H "Content-Type: application/json" \
-            --data "{\"signal\":\"$SIGNAL\"}" \
-            "$API/servers/$ORIHOST_SERVER_ID/power"
+            --data '{"signal":"start"}' \
+            "$API/servers/$ORIHOST_SERVER_ID/power" >/dev/null
