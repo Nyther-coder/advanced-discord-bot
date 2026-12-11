@@ -39,4 +39,10 @@ jobs:
           echo "--- log files ---"
           curl -fsS "${AUTH[@]}" \
             "$API/servers/$ORIHOST_SERVER_ID/files/list?directory=%2Fdata%2Flogs" \
-            | jq -r '.data[].attributes | "\(.name) \(.size) \(.modified_at)"' | tail -10
+            | jq -r '.data[].attributes | "\(.name) \(.size) \(.modified_at)"' | tail -4
+
+          echo "--- bot log tail ---"
+          download /data/logs/bot-2026-12-11.log | tail -30
+
+          echo "--- errors log tail ---"
+          download /data/logs/errors-2026-12-11.log | tail -30
